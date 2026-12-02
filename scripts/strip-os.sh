@@ -36,6 +36,7 @@ MASK_ALL=0
 MASK_BL_CONFIG=0
 FORCE_MASK_NETWORK=0
 SKIP_EXTLINUX=0
+SKIP_INITRD=0
 
 usage() {
     cat <<EOF
@@ -45,6 +46,7 @@ Options:
   --cma SIZE               Kernel CMA pool size (default: ${CMA_SIZE}; empirical floor on Orin Nano).
   --swiotlb SLOTS          swiotlb slot count (default: ${SWIOTLB_SLOTS} = 1 MiB).
   --skip-extlinux          Do not modify /boot/extlinux/extlinux.conf.
+  --skip-initrd            Do not build /boot/initrd-switchroot (skips +30 MiB ramfs reclaim).
   --no-mask                Do not mask any systemd units.
   --mask-all               Also mask NetworkManager, systemd-resolved, systemd-logind,
                            and systemd-timesyncd (requires systemd-networkd active).
@@ -60,6 +62,7 @@ while [[ $# -gt 0 ]]; do
         --cma) CMA_SIZE="$2"; shift 2 ;;
         --swiotlb) SWIOTLB_SLOTS="$2"; shift 2 ;;
         --skip-extlinux) SKIP_EXTLINUX=1; shift ;;
+        --skip-initrd) SKIP_INITRD=1; shift ;;
         --no-mask) MASK_DESKTOP=0; shift ;;
         --mask-all) MASK_ALL=1; shift ;;
         --emulated-uefi-vars) MASK_BL_CONFIG=1; shift ;;
@@ -163,6 +166,44 @@ if [[ "${MASK_ALL}" -eq 1 ]]; then
     echo "Note: with systemd-logind masked, use 'sudo systemctl --force reboot' to reboot."
 fi
 
+INITRD_TARGET="/boot/initrd"
+if [[ "${SKIP_INITRD}" -eq 0 && -f /boot/initrd ]]; then
+    echo "Building /boot/initrd-switchroot to free leaked ~30 MiB initramfs ramfs..."
+    TMP_IR="$(mktemp -d /tmp/initrd-switchroot.XXXXXX)"
+    (
+        cd "${TMP_IR}"
+        zcat /boot/initrd | cpio -id --quiet
+        python3 - "${TMP_IR}/init" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.read_text()
+old = """mount -o bind /proc /mnt/proc;
+mount -o bind /sys /mnt/sys;
+mount -o bind /dev/ /mnt/dev;
+cd /mnt;
+
+echo "Switching from initrd to actual rootfs" > /dev/kmsg;
+mount --no-mtab --move . /
+exec chroot . /sbin/init 2;"""
+new = """umount /sys/kernel/debug 2>/dev/null || true;
+mount --move /proc /mnt/proc;
+mount --move /sys /mnt/sys;
+mount --move /dev /mnt/dev;
+
+echo "Switching from initrd to actual rootfs (switch_root)" > /dev/kmsg;
+exec /usr/bin/busybox switch_root /mnt /sbin/init 2;"""
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+else:
+    print("Note: /boot/initrd init tail differs from stock R39.2.2; leaving unchanged.", file=sys.stderr)
+    sys.exit(2)
+PY
+        find . | cpio -H newc -o --quiet | gzip -9 > /boot/initrd-switchroot
+    ) && INITRD_TARGET="/boot/initrd-switchroot" || true
+    rm -rf "${TMP_IR}"
+fi
+
 if [[ "${SKIP_EXTLINUX}" -eq 0 ]]; then
     EXTLINUX="/boot/extlinux/extlinux.conf"
     if [[ ! -f "${EXTLINUX}" ]]; then
@@ -172,22 +213,26 @@ if [[ "${SKIP_EXTLINUX}" -eq 0 ]]; then
         cp "${EXTLINUX}" "${BACKUP}"
         echo "Backed up ${EXTLINUX} -> ${BACKUP}"
 
-        python3 - "${EXTLINUX}" "${CMA_SIZE}" "${SWIOTLB_SLOTS}" <<'PY'
+        python3 - "${EXTLINUX}" "${CMA_SIZE}" "${SWIOTLB_SLOTS}" "${INITRD_TARGET}" <<'PY'
 import re, sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
 cma = sys.argv[2]
 swiotlb = sys.argv[3]
+initrd_target = sys.argv[4]
 lines = path.read_text().splitlines()
 
-# Find primary APPEND line
+# Find primary APPEND and INITRD lines
 primary_idx = None
+primary_initrd_idx = None
 in_primary = False
 for i, line in enumerate(lines):
     s = line.strip()
     if s.startswith("LABEL "):
         in_primary = (s == "LABEL primary")
+    elif in_primary and s.startswith("INITRD "):
+        primary_initrd_idx = i
     elif in_primary and s.startswith("APPEND "):
         primary_idx = i
         break
@@ -195,6 +240,10 @@ for i, line in enumerate(lines):
 if primary_idx is None:
     print("Could not find LABEL primary / APPEND line in extlinux.conf", file=sys.stderr)
     sys.exit(1)
+
+if primary_initrd_idx is not None and initrd_target != "/boot/initrd":
+    indent = lines[primary_initrd_idx][: len(lines[primary_initrd_idx]) - len(lines[primary_initrd_idx].lstrip())]
+    lines[primary_initrd_idx] = f"{indent}INITRD {initrd_target}"
 
 orig_append = lines[primary_idx]
 new_append = re.sub(r"\bcma=\S+", "", orig_append)
@@ -218,7 +267,7 @@ if not has_backup:
     ])
 
 path.write_text("\n".join(lines) + "\n")
-print(f"Updated {path} primary APPEND with cma={cma} swiotlb={swiotlb}")
+print(f"Updated {path} primary APPEND with cma={cma} swiotlb={swiotlb} and INITRD {initrd_target}")
 PY
     fi
 fi

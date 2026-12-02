@@ -5,14 +5,14 @@ custom 16 MiB OP-TEE, stripped Linux 6.8 kernel, and 896 KiB headless UEFI for
 **NVIDIA Jetson Orin Nano 8 GB Super** running **JetPack 7.2.2 / Jetson Linux
 R39.2.2**.
 
-Reclaims **+458.8 MiB of `MemTotal`** and **+630.7 MiB of free CUDA memory**
+Reclaims **+458.8 MiB of `MemTotal`** and **+660–686 MiB of free CUDA memory**
 over an already-stripped stock JetPack 7.2.2 installation, yielding:
 
 * **`7,940.6 MiB` `MemTotal`** (`96.93%` of the 8,192 MiB physical DRAM on the board)
-* **`7,697.3 MiB` `MemAvailable`**
-* **`7,592.4 MiB` free CUDA memory** (`cudaMemGetInfo`)
-* **`7,560 MiB` live `cudaMalloc` + `cudaMemset` + `cudaDeviceSynchronize`** verified
-  (with `34.1 MiB` still free and 512×512 cuBLAS SGEMM verified)
+* **`7,721.9 MiB` `MemAvailable`** (`Unevictable: 0 kB` after `switch_root` initrd fix)
+* **`7,621.7 MiB` free CUDA Driver API memory** (`cuMemGetInfo_v2` at `0 MiB` swap; up to `7,647.5 MiB` after idle swap-out)
+* **`7,640 MiB` live `cuMemAlloc_v2` + `cuMemsetD8_v2` + `cuCtxSynchronize`** verified
+  (plus 512×512 cuBLAS SGEMM verified)
 * **~11-second cold boot to SSH**, `MAXN_SUPER` power mode, zero failed systemd units
 
 ## Qualified Scope
@@ -46,17 +46,18 @@ All R39.2.2 measurements were taken on hardware after
 | + `INTERWORLD_SHMEM` 32M → 8M, `CARVEOUT_UEFI` 32M → 24M, `swiotlb=512` | `7,788.6 MiB` | `7,450.2 MiB` | `7,352.4 MiB` | `7,350 MiB` OK | `+390.7 MiB` |
 | + Custom 16 MiB TZDRAM OP-TEE (`+48 MiB`) | `7,836.6 MiB` | `7,486.3 MiB` | `7,393.7 MiB` | — | `+432.0 MiB` |
 | + Stripped 20 MB Linux 6.8 kernel + `nvgpu` CBC trim (`comptag_mem_deduct`) | `7,860.4 MiB` | `7,629.0 MiB` | `7,519.4 MiB` | `7,480 MiB` OK | `+557.7 MiB` |
-| + Custom 896 KiB headless UEFI (`PcdUefiCarveoutOsReclaimable=TRUE`, RuntimeServices `64+64`) | `7,908.2 MiB` | `7,673.8 MiB` | `7,570.0 MiB` | `7,540 MiB` OK | `+608.3 MiB` |
-| **+ Headless UEFI FPDT pad zeroed (`PcdExtFpdtBootRecordPadSize=0`, final)** | **`7,940.6 MiB`** | **`7,697.3 MiB`** | **`7,592.4 MiB`** | **`7,560 MiB` OK (`34.1 MiB` free)** | **`+630.7 MiB`** |
+| + Custom 896 KiB headless UEFI (`PcdUefiCarveoutOsReclaimable=TRUE`, RuntimeServices `64+64`) | `7,908.2 MiB` | `7,673.8 MiB` | `7,570.0 MiB` | `7,540 MiB` OK (`cudart`) | `+608.3 MiB` |
+| + Headless UEFI FPDT pad zeroed (`PcdExtFpdtBootRecordPadSize=0`) | `7,940.6 MiB` | `7,697.3 MiB` | `7,592.4 MiB` (`cudart`) / `7,608.4 MiB` (`libcuda`) | `7,600 MiB` OK (`libcuda`) | `+646.7 MiB` |
+| **+ `switch_root` initrd (frees 29.4 MiB leaked `ramfs`, `Unevictable=0`, final)** | **`7,940.6 MiB`** | **`7,721.9 MiB`** | **`7,621.7 MiB`** (`0 MiB` swap) / **`7,647.5 MiB`** | **`7,640 MiB` OK (`libcuda`)** | **`+660.0 MiB`** |
 
-Final verification output:
+Final verification output (`scripts/verify-memory.py --drop-caches --alloc-mib 7640`, using the CUDA Driver API `libcuda.so.1` directly without `libcudart.so` overhead):
 
 ```text
-Total NOMAP: 18.75 MiB
-MemTotal:    8131188 kB (7940.6 MiB)
-MemAvailable: 7882068 kB (7697.3 MiB)
-CUDA rc=0: free=7592.4 MiB, total=7940.6 MiB
-  live 7560 MiB OK (145.7 ms, rem 34.1 MiB)
+Unevictable:     0 kB (down from 30,676 kB with stock chroot initrd)
+MemTotal:        8131188 kB (7940.6 MiB)
+MemAvailable:    7907248 kB (7721.9 MiB)
+CUDA Driver API: free=7621.7 MiB total=7940.6 MiB (0 MiB swap)
+CUDA stress:     cuMemAlloc_v2+cuMemsetD8_v2(7640 MiB) OK (138.9 ms, 33.0 MiB rem)
 cuBLAS 512x512 SGEMM: ok=True
 ```
 
@@ -196,7 +197,7 @@ Build all three optional source components on your x86_64 host (inside Ubuntu
 ### Verify Memory and CUDA Allocation (on the Jetson)
 
 ```bash
-sudo python3 ./scripts/verify-memory.py --drop-caches --alloc-mib 7560
+sudo python3 ./scripts/verify-memory.py --drop-caches --alloc-mib 7640
 ```
 
 ## Reverting to Stock QSPI

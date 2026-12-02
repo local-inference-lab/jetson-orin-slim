@@ -49,54 +49,76 @@ def read_memblock() -> tuple[list[tuple[int, int, str]], int, int] | None:
     return regions, gaps_bytes, nomap_bytes
 
 
-def find_cudart() -> str | None:
+def find_libcuda() -> str:
     candidates = [
-        "/usr/local/cuda/lib64/libcudart.so",
-        "libcudart.so",
+        "/usr/lib/aarch64-linux-gnu/nvidia/libcuda.so.1",
+        "/usr/lib/aarch64-linux-gnu/libcuda.so.1",
+        "libcuda.so.1",
+        "libcuda.so",
     ]
     for c in candidates:
         if c.startswith("/") and os.path.exists(c):
             return c
-    return "libcudart.so"
+    return "libcuda.so.1"
 
 
 def check_cuda(alloc_mib: int) -> None:
-    lib_path = find_cudart()
+    lib_path = find_libcuda()
     try:
-        cudart = ctypes.CDLL(lib_path)
+        cu = ctypes.CDLL(lib_path)
     except OSError as exc:
         print(f"CUDA: unable to load {lib_path} ({exc})")
         return
 
-    free = ctypes.c_size_t()
-    total = ctypes.c_size_t()
-    rc = cudart.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total))
+    rc = cu.cuInit(ctypes.c_uint(0))
     if rc != 0:
-        print(f"CUDA: cudaMemGetInfo failed with error {rc}")
+        print(f"CUDA: cuInit failed with error {rc}")
         return
-    print(
-        f"CUDA MemGetInfo : free={free.value / 1048576:.1f} MiB "
-        f"total={total.value / 1048576:.1f} MiB"
-    )
 
-    if alloc_mib > 0:
-        ptr = ctypes.c_void_p()
-        nbytes = alloc_mib * 1024 * 1024
-        rc = cudart.cudaMalloc(ctypes.byref(ptr), ctypes.c_size_t(nbytes))
+    dev = ctypes.c_int()
+    rc = cu.cuDeviceGet(ctypes.byref(dev), ctypes.c_int(0))
+    if rc != 0:
+        print(f"CUDA: cuDeviceGet(0) failed with error {rc}")
+        return
+
+    ctx = ctypes.c_void_p()
+    rc = cu.cuCtxCreate_v2(ctypes.byref(ctx), ctypes.c_uint(0), dev)
+    if rc != 0:
+        print(f"CUDA: cuCtxCreate_v2 failed with error {rc}")
+        return
+
+    try:
+        free = ctypes.c_size_t()
+        total = ctypes.c_size_t()
+        rc = cu.cuMemGetInfo_v2(ctypes.byref(free), ctypes.byref(total))
         if rc != 0:
-            print(f"CUDA stress     : cudaMalloc({alloc_mib} MiB) FAILED (rc={rc})")
-            sys.exit(1)
-        rc_set = cudart.cudaMemset(ptr, 0x42, ctypes.c_size_t(nbytes))
-        rc_sync = cudart.cudaDeviceSynchronize()
-        cudart.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total))
-        cudart.cudaFree(ptr)
-        if rc_set != 0 or rc_sync != 0:
-            print(f"CUDA stress     : memset/sync FAILED (rc_set={rc_set}, rc_sync={rc_sync})")
-            sys.exit(1)
+            print(f"CUDA: cuMemGetInfo_v2 failed with error {rc}")
+            return
         print(
-            f"CUDA stress     : cudaMalloc+cudaMemset({alloc_mib} MiB) OK "
-            f"(free while allocated: {free.value / 1048576:.1f} MiB)"
+            f"CUDA Driver API : free={free.value / 1048576:.1f} MiB "
+            f"total={total.value / 1048576:.1f} MiB"
         )
+
+        if alloc_mib > 0:
+            dptr = ctypes.c_uint64()
+            nbytes = alloc_mib * 1024 * 1024
+            rc = cu.cuMemAlloc_v2(ctypes.byref(dptr), ctypes.c_size_t(nbytes))
+            if rc != 0:
+                print(f"CUDA stress     : cuMemAlloc_v2({alloc_mib} MiB) FAILED (rc={rc})")
+                sys.exit(1)
+            rc_set = cu.cuMemsetD8_v2(dptr, ctypes.c_ubyte(0x42), ctypes.c_size_t(nbytes))
+            rc_sync = cu.cuCtxSynchronize()
+            cu.cuMemGetInfo_v2(ctypes.byref(free), ctypes.byref(total))
+            cu.cuMemFree_v2(dptr)
+            if rc_set != 0 or rc_sync != 0:
+                print(f"CUDA stress     : memset/sync FAILED (rc_set={rc_set}, rc_sync={rc_sync})")
+                sys.exit(1)
+            print(
+                f"CUDA stress     : cuMemAlloc_v2+cuMemsetD8_v2({alloc_mib} MiB) OK "
+                f"(free while allocated: {free.value / 1048576:.1f} MiB)"
+            )
+    finally:
+        cu.cuCtxDestroy_v2(ctx)
 
 
 def main() -> None:
@@ -112,7 +134,7 @@ def main() -> None:
         "--alloc-mib",
         type=int,
         default=0,
-        help="Allocate and touch this many MiB via cudaMalloc + cudaMemset.",
+        help="Allocate and touch this many MiB via CUDA Driver API (cuMemAlloc_v2 + cuMemsetD8_v2).",
     )
     args = parser.parse_args()
 
@@ -120,6 +142,7 @@ def main() -> None:
         if os.geteuid() != 0:
             print("Warning: --drop-caches requires root; skipping.", file=sys.stderr)
         else:
+            os.sync()
             Path("/proc/sys/vm/drop_caches").write_text("3\n")
 
     mi = read_meminfo()
@@ -129,7 +152,10 @@ def main() -> None:
         f"MemAvailable    : {mi.get('MemAvailable', 0) / 1024:.1f} MiB "
         f"({mi.get('MemAvailable', 0)} kB)"
     )
-    print(f"AnonPages       : {mi.get('AnonPages', 0) / 1024:.1f} MiB")
+    print(
+        f"Anon/Unevictable: AnonPages={mi.get('AnonPages', 0) / 1024:.1f} MiB "
+        f"Unevictable={mi.get('Unevictable', 0) / 1024:.1f} MiB"
+    )
     print(
         f"CMA             : total={mi.get('CmaTotal', 0) / 1024:.1f} MiB "
         f"free={mi.get('CmaFree', 0) / 1024:.1f} MiB"
