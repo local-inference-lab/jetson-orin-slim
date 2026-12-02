@@ -1,0 +1,2 @@
+# Trim nvgpu ROP Compression Bit Cache before GPU poweron (+30.5 MiB RAM).
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="17000000.gpu", RUN+="/usr/local/sbin/nvgpu-trim-cbc.sh"

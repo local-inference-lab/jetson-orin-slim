@@ -1,48 +1,63 @@
 # jetson-orin-slim
 
-Minimal-overhead QSPI firmware carveout trimming and headless OS configuration
-for **NVIDIA Jetson Orin Nano 8 GB Super** running **JetPack 7.2.2 / Jetson
-Linux R39.2.2**.
+Minimal-overhead QSPI firmware carveout trimming, headless OS configuration,
+custom 16 MiB OP-TEE, stripped Linux 6.8 kernel, and 896 KiB headless UEFI for
+**NVIDIA Jetson Orin Nano 8 GB Super** running **JetPack 7.2.2 / Jetson Linux
+R39.2.2**.
 
-Reclaims **+272.7 MiB of `MemTotal`** and **+347.4 MiB of free CUDA memory**
-over stock JetPack 7.2.2, yielding **`7,754.5 MiB` `MemTotal`**,
-**`7,420.5 MiB` `MemAvailable`**, and **`7,309.1 MiB` free CUDA memory**
-(verified with a live `7,200 MiB` `cudaMalloc` + `cudaMemset` allocation).
+Reclaims **+458.8 MiB of `MemTotal`** and **+630.7 MiB of free CUDA memory**
+over an already-stripped stock JetPack 7.2.2 installation, yielding:
+
+* **`7,940.6 MiB` `MemTotal`** (`96.93%` of the 8,192 MiB physical DRAM on the board)
+* **`7,697.3 MiB` `MemAvailable`**
+* **`7,592.4 MiB` free CUDA memory** (`cudaMemGetInfo`)
+* **`7,560 MiB` live `cudaMalloc` + `cudaMemset` + `cudaDeviceSynchronize`** verified
+  (with `34.1 MiB` still free and 512×512 cuBLAS SGEMM verified)
+* **~11-second cold boot to SSH**, `MAXN_SUPER` power mode, zero failed systemd units
 
 ## Qualified Scope
 
 * **Hardware:** Jetson Orin Nano 8 GB DevKit Super (`p3768-0000` + `p3767-0005`,
   NVMe boot).
-* **Software:** JetPack 7.2.2 / Jetson Linux R39.2.2 (`6.8.12-1029-tegra`,
-  `nvgpu-l4t`, CUDA 13.2).
+* **Software:** JetPack 7.2.2 / Jetson Linux R39.2.2 (`6.8.12-1029-tegra` /
+  custom `6.8.12-1029-slim-tegra`, `nvgpu-l4t`, CUDA 13.4).
 * **Not qualified on:** Orin NX, AGX Orin, SD-card-only rootfs without passing
   `--boot-order BootOrderSD.dtbo`, or older JetPack 6 / R36 releases.
 * **No proprietary binaries redistributed:** This repository contains only BCT
-  device-tree source overrides, OS configs, and scripts. `scripts/flash-qspi.sh`
-  downloads the official `Jetson_Linux_R39.2.2_aarch64.tbz2` archive directly
-  from NVIDIA at flash time.
+  device-tree source overrides, kernel/UEFI defconfigs, OS configs, and build /
+  flash scripts. The scripts download official R39.2.2 BSP/sources from NVIDIA
+  and clone `NVIDIA/edk2-nvidia` (`uefi-202608.2`) at build/flash time.
 
-## Measured Results (Orin Nano 8 GB Super)
+## Measured Progression (Orin Nano 8 GB Super)
 
-All R39.2.2 measurements were taken after `echo 3 > /proc/sys/vm/drop_caches`
-with `cma=44M`, `swiotlb=2048`, `vm.min_free_kbytes=16384`, and `nvmap` page
-pools disabled.
+All R39.2.2 measurements were taken on hardware after
+`echo 3 > /proc/sys/vm/drop_caches` with `nvmap` page pools disabled.
 
-| Configuration | `MemTotal` | `MemAvailable` | CUDA Free (`cudaMemGetInfo`) | Delta CUDA Free vs Stock R39.2.2 |
-|---|---:|---:|---:|---:|
-| R36.5 (previous stripped baseline) | `7,668.0 MiB` | `7,333.0 MiB` | — | — |
-| R39.2.2 stock QSPI + stripped OS | `7,481.8 MiB` | `7,137.0 MiB` | `6,961.7 MiB` | — |
-| + Tier 1 (RCE/cam, ETR, APE, PVA, ramoops, SCE) | `7,553.4 MiB` | `7,180.3 MiB` | `7,073.4 MiB` | `+111.7 MiB` |
-| + Tier 3 (`OEM_SC7`, `MCE_COVERAGE`, `TEMP_FSI_LOAD`) | `7,619.4 MiB` | `7,237.5 MiB` | `7,149.6 MiB` | `+187.9 MiB` |
-| + Tier 2 (Display/DCE: `DISP_EARLY_BOOT_FB`, `DCE`, `TSEC_DCE`) | `7,689.5 MiB` | `7,371.6 MiB` | `7,259.3 MiB` | `+297.6 MiB` |
-| + `INTERWORLD_SHMEM` 64M → 32M + `uefi_t23x_simple_pcie.bin` | `7,722.5 MiB` | `7,371.5 MiB` | `7,260.4 MiB` | `+298.7 MiB` |
-| **+ `CARVEOUT_UEFI` 64M → 32M (final)** | **`7,754.5 MiB`** | **`7,420.5 MiB`** | **`7,309.1 MiB`** | **`+347.4 MiB`** |
+| Stage | `MemTotal` | `MemAvailable` | CUDA Free (`cudaMemGetInfo`) | Live `cudaMalloc` + `cudaMemset` | Delta CUDA Free vs Stock R39.2.2 |
+|---|---:|---:|---:|---|---:|
+| R36.5 (previous stripped baseline) | `7,668.0 MiB` | `7,333.0 MiB` | — | — | — |
+| Stock R39.2.2 QSPI + stripped OS (`cma=44M`, `swiotlb=2048`) | `7,481.8 MiB` | `7,137.0 MiB` | `6,961.7 MiB` | — | — |
+| + Tier 1 BCT (RCE/cam, ETR, APE, PVA, ramoops, SCE) | `7,553.4 MiB` | `7,180.3 MiB` | `7,073.4 MiB` | — | `+111.7 MiB` |
+| + Tier 3 BCT (`OEM_SC7`, `MCE_COVERAGE`, `TEMP_FSI_LOAD`) | `7,619.4 MiB` | `7,237.5 MiB` | `7,149.6 MiB` | — | `+187.9 MiB` |
+| + Tier 2 BCT (Display/DCE: `DISP_EARLY_BOOT_FB`, `DCE`, `TSEC_DCE`) | `7,689.5 MiB` | `7,371.6 MiB` | `7,259.3 MiB` | `7,100 MiB` OK | `+297.6 MiB` |
+| + `INTERWORLD_SHMEM` 64M → 32M + `uefi_t23x_simple_pcie.bin` | `7,722.5 MiB` | `7,371.5 MiB` | `7,260.4 MiB` | — | `+298.7 MiB` |
+| + `CARVEOUT_UEFI` 64M → 32M | `7,754.5 MiB` | `7,420.5 MiB` | `7,309.1 MiB` | `7,200 MiB` OK | `+347.4 MiB` |
+| + VM sysctls (`min_free=8192`, `lowmem_reserve=2048`) + `cma=16M` | `7,754.5 MiB` | `7,466.4 MiB` | `7,358.4 MiB` | `7,250 MiB` OK | `+396.7 MiB` |
+| + `INTERWORLD_SHMEM` 32M → 8M, `CARVEOUT_UEFI` 32M → 24M, `swiotlb=512` | `7,788.6 MiB` | `7,450.2 MiB` | `7,352.4 MiB` | `7,350 MiB` OK | `+390.7 MiB` |
+| + Custom 16 MiB TZDRAM OP-TEE (`+48 MiB`) | `7,836.6 MiB` | `7,486.3 MiB` | `7,393.7 MiB` | — | `+432.0 MiB` |
+| + Stripped 20 MB Linux 6.8 kernel + `nvgpu` CBC trim (`comptag_mem_deduct`) | `7,860.4 MiB` | `7,629.0 MiB` | `7,519.4 MiB` | `7,480 MiB` OK | `+557.7 MiB` |
+| + Custom 896 KiB headless UEFI (`PcdUefiCarveoutOsReclaimable=TRUE`, RuntimeServices `64+64`) | `7,908.2 MiB` | `7,673.8 MiB` | `7,570.0 MiB` | `7,540 MiB` OK | `+608.3 MiB` |
+| **+ Headless UEFI FPDT pad zeroed (`PcdExtFpdtBootRecordPadSize=0`, final)** | **`7,940.6 MiB`** | **`7,697.3 MiB`** | **`7,592.4 MiB`** | **`7,560 MiB` OK (`34.1 MiB` free)** | **`+630.7 MiB`** |
 
-Live CUDA allocation test on the final configuration:
+Final verification output:
 
 ```text
-CUDA MemGetInfo : free=7309.1 MiB total=7754.5 MiB
-CUDA stress     : cudaMalloc+cudaMemset(7200 MiB) OK (free while allocated: 81.8 MiB)
+Total NOMAP: 18.75 MiB
+MemTotal:    8131188 kB (7940.6 MiB)
+MemAvailable: 7882068 kB (7697.3 MiB)
+CUDA rc=0: free=7592.4 MiB, total=7940.6 MiB
+  live 7560 MiB OK (145.7 ms, rem 34.1 MiB)
+cuBLAS 512x512 SGEMM: ok=True
 ```
 
 ## What Is Disabled (Tradeoffs)
@@ -52,7 +67,14 @@ This profile is strictly for **headless CUDA compute over SSH/network**:
 * **No display output** (`CARVEOUT_DISP_EARLY_BOOT_FB`, `CARVEOUT_DCE`,
   `CARVEOUT_DCE_TSEC`, `CARVEOUT_TSEC_DCE` zeroed; MB2 `auxp_controls@3`
   disabled; `/dce@d800000` and `/display@13800000` disabled in DTB; `nvidia_drm`
-  and `tegra_drm` blacklisted).
+  and `tegra_dce` blacklisted).
+  * Note: `tegra_drm` (`~0.32 MiB`) is intentionally **kept enabled** because
+    JetPack 7.2.2 `libcuda.so` requires `/dev/dri/renderD128` or CUDA
+    initialization fails with `cudaErrorNotSupported` (`rc=801`).
+* **No GPU ROP framebuffer compression tags (`comptag_mem_deduct`)** — shrinks
+  `nvgpu`'s `compbit_backing_store` from `30.8 MiB` to `~64 KiB` before
+  `nvpmodel.service` powers on `17000000.gpu` (`+30.5 MiB` RAM; CUDA compute
+  and cuBLAS are unaffected).
 * **No CSI cameras / ISP / VI** (`CARVEOUT_CAMERA_TASKLIST` and `CARVEOUT_RCE`
   zeroed; MB2 `auxp_controls@2` disabled; `/rtcpu@bc00000`, VI, ISP, and NVCSI
   disabled in DTB).
@@ -60,118 +82,169 @@ This profile is strictly for **headless CUDA compute over SSH/network**:
   disabled; `/bus@0/aconnect@2900000` disabled in DTB).
 * **No suspend-to-RAM (SC7)** (`disable_sc7 = <1>`, `CARVEOUT_OEM_SC7` zeroed).
 * **No PVA, NVDEC, ramoops pstore, CoreSight ETR trace, or MCE coverage.**
-* **Single-device UEFI (`uefi_t23x_simple_pcie.bin`)** configured for NVMe boot
-  (`BootOrderNvme.dtbo`), which also drops UEFI boot time from ~14s to ~6s.
+* **Optional custom headless UEFI (`build-headless-uefi.sh`):** disables
+  UEFI display/logo, fTPM, StMM/capsule updates, Secure Boot, UEFI USB, and
+  FPDT boot timing logs, and uses emulated UEFI variables
+  (`CONFIG_VARIABLE_EMULATED=y`). Boot time drops to ~11s, and `CARVEOUT_UEFI`
+  (`24 MiB`), FPDT (`32 MiB`), and RuntimeServices pre-reservation (`~30 MiB`)
+  are reclaimed by Linux.
 
-**What still works:** `nvgpu` CUDA 13.2, NVMe, PCIe, Wi-Fi / Ethernet, USB
-(`CARVEOUT_XUSB` kept), serial debug UART (`CARVEOUT_SPE` kept), OP-TEE
-(`CARVEOUT_TZDRAM` kept), A/B QSPI slots, and `nvfancontrol` / `nvpmodel`.
+**What still works:** `nvgpu` CUDA 13.4 + cuBLAS, NVMe, PCIe, Wi-Fi (`rtl8822ce`)
+/ Ethernet (`r8168`), Linux USB (`CARVEOUT_XUSB` kept), serial debug UART
+(`CARVEOUT_SPE` kept), OP-TEE (`CARVEOUT_TZDRAM` kept at 16 MiB or 64 MiB),
+A/B QSPI slots, `nvfancontrol`, and `nvpmodel` (`MAXN_SUPER`).
 
 ## Quick Start
 
-### 1. Strip the OS (on the Jetson)
+You can stop after **Level 1** (fast, no source builds, `~7,788.6 MiB` `MemTotal` /
+`~7,380+ MiB` CUDA free with CBC trim) or run **Level 2** (full source builds for
+OP-TEE + slim kernel + headless UEFI to reach **`7,940.6 MiB` `MemTotal` /
+`7,592.4 MiB` CUDA free**).
+
+### Level 1: OS Strip + BCT-Trimmed QSPI (No Source Builds)
+
+1. **Strip the OS (on the Jetson):**
+
+   ```bash
+   git clone <this-repo-url> jetson-orin-slim
+   cd jetson-orin-slim
+   sudo ./scripts/strip-os.sh
+   ```
+
+   `strip-os.sh` installs the headless `modprobe.d` blacklist (keeping
+   `tegra_drm`), `vm.min_free_kbytes = 8192` + `vm.lowmem_reserve_ratio`,
+   `nvgpu` CBC trim (`comptag_mem_deduct`), `nvmap-no-pool.service`,
+   `cma=16M swiotlb=512`, and masks desktop/audio/camera/BT services while
+   preserving your networking stack.
+
+   If you have already switched from `NetworkManager` to `systemd-networkd` +
+   `wpa_supplicant` with a static `/etc/resolv.conf`, pass `--mask-all` to also
+   mask `NetworkManager`, `systemd-resolved`, `systemd-logind`, and
+   `systemd-timesyncd` (with `systemd-logind` masked, use
+   `sudo systemctl --force reboot`).
+
+2. **Put the Jetson into Force Recovery Mode:**
+
+   Connect the Jetson's USB-C port to an x86_64 Linux host, then run on the
+   Jetson (or use the physical `FC REC` jumper):
+
+   ```bash
+   sudo ./scripts/enter-recovery.sh
+   ```
+
+   Verify `0955:7523` on the host (`lsusb | grep -i 0955:7523`).
+
+3. **Flash Trimmed QSPI Firmware (from the x86_64 host):**
+
+   Flashes **QSPI only** (`--qspi-only --no-systemimg`); NVMe rootfs is untouched.
+
+   ```bash
+   ./scripts/flash-qspi.sh --docker
+   ```
+
+### Level 2: Full Stack (+152 MiB More → `7,940.6 MiB` `MemTotal` / `7,592.4 MiB` CUDA Free)
+
+Build all three optional source components on your x86_64 host (inside Ubuntu
+24.04 Docker via `--docker`):
+
+1. **Build 16 MiB TZDRAM OP-TEE (`+48 MiB`):**
+
+   ```bash
+   ./scripts/build-optee-16m.sh --docker
+   # Outputs: work/tos-optee_t234_16m.img
+   ```
+
+2. **Build 896 KiB Headless UEFI (`+80 MiB`):**
+
+   ```bash
+   ./scripts/build-headless-uefi.sh --docker
+   # Outputs: work/uefi_t23x_headless_pcie.bin
+   ```
+
+3. **Flash QSPI with both custom binaries:**
+
+   ```bash
+   ./scripts/flash-qspi.sh --docker \
+       --tos-image work/tos-optee_t234_16m.img \
+       --uefi-image work/uefi_t23x_headless_pcie.bin
+   ```
+
+   Because the headless UEFI uses emulated variables (`CONFIG_VARIABLE_EMULATED=y`),
+   also pass `--emulated-uefi-vars` to `strip-os.sh` on the Jetson to mask
+   `nv-l4t-bootloader-config.service`.
+
+4. **Build and install the 20 MB stripped Linux 6.8 kernel (`+24 MiB` `MemTotal`):**
+
+   ```bash
+   ./scripts/build-slim-kernel.sh --docker
+   # Outputs: work/slim-kernel-bundle.tar.gz
+   ```
+
+   Copy `work/slim-kernel-bundle.tar.gz` to the Jetson and install safely
+   (preserving Ubuntu 24.04's `/lib -> usr/lib` usrmerge symlink):
+
+   ```bash
+   sudo tar --keep-directory-symlink -C / -xzf slim-kernel-bundle.tar.gz
+   sudo depmod -a 6.8.12-1029-slim-tegra
+   ```
+
+   Add a `LABEL slim` entry above `LABEL primary` in
+   `/boot/extlinux/extlinux.conf` pointing to `LINUX /boot/Image-slim` (keeping
+   `INITRD /boot/initrd` and your existing `APPEND` line with `cma=16M swiotlb=512`),
+   set `DEFAULT slim`, and reboot.
+
+### Verify Memory and CUDA Allocation (on the Jetson)
 
 ```bash
-git clone <this-repo-url> jetson-orin-slim
-cd jetson-orin-slim
-sudo ./scripts/strip-os.sh
-```
-
-`strip-os.sh` keeps your current networking stack intact by default. If you have
-already switched from `NetworkManager` to `systemd-networkd` + `wpa_supplicant`
-with a static `/etc/resolv.conf` and want to mask `NetworkManager`,
-`systemd-resolved`, `systemd-logind`, and `systemd-timesyncd` too (~28 MiB
-`AnonPages` at idle):
-
-```bash
-sudo ./scripts/strip-os.sh --mask-all
-```
-
-> With `systemd-logind` masked, plain `sudo reboot` will fail; use
-> `sudo systemctl --force reboot` instead (or `sudo ./scripts/enter-recovery.sh`
-> to reboot straight into USB Force Recovery Mode).
-
-### 2. Put the Jetson into Force Recovery Mode
-
-Connect the Jetson Orin Nano's USB-C port to an x86_64 Linux host, then either
-use the physical `FC REC` jumper/reset sequence or run directly on the Jetson:
-
-```bash
-sudo ./scripts/enter-recovery.sh
-```
-
-Verify on the host that `0955:7523` appears:
-
-```bash
-lsusb | grep -i 0955:7523
-```
-
-### 3. Flash Trimmed QSPI Firmware (from the x86_64 host)
-
-This flashes **QSPI only** (`--qspi-only --no-systemimg`) — your NVMe rootfs is
-not touched.
-
-On any Linux host with Docker (Arch, Fedora, Ubuntu, etc.):
-
-```bash
-./scripts/flash-qspi.sh --docker
-```
-
-Or natively on an Ubuntu 24.04 x86_64 host (with `device-tree-compiler`,
-`libxml2-utils`, `python3-yaml`, `lbzip2`, `cpio`, `lz4`, `zstd`, `usbutils`
-installed):
-
-```bash
-sudo ./scripts/flash-qspi.sh
-```
-
-Useful flags:
-
-* `--sparse`: passes `--sparseupdate` to `flash.sh` (~68s re-flash when
-  iterating on BCT changes).
-* `--boot-order BootOrderSD.dtbo`: boot from microSD instead of NVMe.
-* `--keep-general-uefi`: keep stock `uefi_t23x_general.bin` and 64 MiB
-  `CARVEOUT_UEFI` instead of `uefi_t23x_simple_pcie.bin` (costs ~33 MiB).
-* `--no-flash`: offline dry-run build check without a connected Jetson.
-
-### 4. Verify Memory and CUDA Allocation (on the Jetson)
-
-```bash
-sudo python3 ./scripts/verify-memory.py --drop-caches --alloc-mib 7200
+sudo python3 ./scripts/verify-memory.py --drop-caches --alloc-mib 7560
 ```
 
 ## Reverting to Stock QSPI
 
-If you ever need HDMI/DisplayPort, CSI cameras, audio, or suspend back, put the
-Jetson into Force Recovery Mode and run:
+To restore HDMI/DisplayPort, CSI cameras, audio, suspend, stock OP-TEE, and
+stock General UEFI, put the Jetson into Force Recovery Mode and run:
 
 ```bash
 ./scripts/flash-qspi.sh --docker --restore-stock
 ```
 
-And remove `/etc/modprobe.d/99-headless-no-display.conf` and restore your
-`/boot/extlinux/extlinux.conf.bak.*` on the Jetson.
+On the Jetson, remove `/etc/modprobe.d/99-headless-no-display.conf`,
+`/etc/udev/rules.d/99-nvgpu-comptag.rules`, and
+`/etc/systemd/system/nvpmodel.service.d/10-trim-cbc.conf`, and restore
+`/boot/extlinux/extlinux.conf.bak.*`.
 
-## Remaining Non-Available Memory Breakdown (`437.5 MiB`)
+## Remaining Non-Available Memory Breakdown (`251.4 MiB`)
 
-On the final `7,754.5 MiB` `MemTotal` boot, every remaining byte below
-`8,192.0 MiB` is accounted for:
+On the final `7,940.6 MiB` `MemTotal` boot, every remaining MiB below
+`8,192.0 MiB` physical DRAM is accounted for:
 
 | Bucket | Size | Details |
 |---|---:|---|
-| Unmapped MB1/MB2 hardware gaps | `119.8 MiB` | `CARVEOUT_TZDRAM` (64M OP-TEE), `53.0 MiB` core firmware (`WPR2` 8M for `nvgpu` Falcon ACR, `PSC_TZ` 4M, MB1 internal BPMP/PSC/MCE/MTS/GR + alignment), `2.8 MiB` (`XUSB` 1M, `SPE` 1M, IPC) |
-| Bootloader / UEFI `NOMAP` | `130.8 MiB` | `CARVEOUT_CCPLEX_INTERWORLD_SHMEM` (32M — MB2 halts at 0 or 4M), `CARVEOUT_UEFI` (32M) + `CARVEOUT_PROFILING` (2M), `63.7 MiB` UEFI runtime/SMBIOS/TPM pools, `1.1 MiB` misc |
-| Linux kernel fixed overhead | `186.9 MiB` | `126.0 MiB` `vmemmap` (`struct page` array for 4 KiB pages across 8 GiB RAM) + `~60.9 MiB` kernel image, `swiotlb` (4M), and early memblock reservations |
+| Linux `struct page` `vmemmap` | `128.0 MiB` | Fixed `64 B` per `4 KiB` page across 8 GiB DRAM |
+| Core Tegra234 MB1/MB2 hardware gaps | `~53.0 MiB` | `WPR2` (8M `nvgpu` Falcon ACR), `PSC_TZ` (4M), MB1 internal BPMP/PSC/MCE/MTS/GR, `XUSB` (1M), `SPE` (1M), IPC, alignment |
+| Stripped Linux 6.8 kernel static image | `17.0 MiB` | `11.1 MiB` code + `4.0 MiB` rodata + `1.3 MiB` rwdata + `0.5 MiB` bss (down from `40.5 MiB` stock) |
+| Custom OP-TEE TZDRAM | `16.0 MiB` | `CARVEOUT_TZDRAM` (`0xbe000000`, down from `64 MiB` stock; `8 MiB` fails to boot UEFI/Linux) |
+| Bootloader / UEFI `NOMAP` | `18.75 MiB` | `CARVEOUT_CCPLEX_INTERWORLD_SHMEM` (`8.0 MiB`), `CARVEOUT_PROFILING` (`2.0 MiB`), misc (`1.0 MiB`), remaining UEFI runtime drivers (`7.75 MiB` — down from `~95 MiB` stock) |
+| Remaining early kernel/firmware reserves | `~18.6 MiB` | `swiotlb` (`1.0 MiB`), DTB, early page tables, and alignment |
 
 ## Repository Layout
 
 * `bct/r39.2.2/p3767-0000/tegra234-mb1-bct-misc-p3767-0000.dts` — Trimmed MB1
-  carveout configuration.
+  carveout configuration (`INTERWORLD_SHMEM=8M`, `UEFI=24M`).
 * `bct/r39.2.2/p3767-0000/tegra234-mb2-bct-misc-p3767-0000.dts` — MB2
   coprocessor disable overrides (`RCE`, `DCE`, `APE`, `PVA`).
-* `os/` — Headless `modprobe.d`, `sysctl.d`, `journald.conf.d`, and
-  `nvmap-no-pool.service` files.
-* `scripts/flash-qspi.sh` — QSPI-only BSP downloader, patcher, and flasher.
+* `kernel/r39.2.2/tegra234_headless_slim_defconfig` — Minimal `savedefconfig`
+  for the 20 MB `6.8.12-1029-slim-tegra` kernel.
+* `uefi/uefi-202608.2/t23x_headless_pcie.defconfig` — Minimal headless PCIe/NVMe
+  `edk2-nvidia` defconfig for the 896 KiB UEFI binary.
+* `os/` — Headless `modprobe.d`, `sysctl.d`, `journald.conf.d`, `udev`,
+  `nvgpu-trim-cbc.sh`, and systemd service files.
+* `scripts/flash-qspi.sh` — QSPI-only BSP downloader, patcher, and flasher
+  (supports `--uefi-image`, `--tos-image`, `--sparse`, `--restore-stock`).
+* `scripts/build-optee-16m.sh` — Reproducible 16 MiB TZDRAM OP-TEE builder.
+* `scripts/build-slim-kernel.sh` — Reproducible 20 MB slim kernel + OOT/`nvgpu`
+  builder (usrmerge-safe `usr/lib/modules` tarball).
+* `scripts/build-headless-uefi.sh` — Reproducible 896 KiB headless UEFI builder.
 * `scripts/enter-recovery.sh` — Software reboot into USB Force Recovery Mode.
 * `scripts/strip-os.sh` — On-Jetson OS stripping and `extlinux.conf` tuner.
 * `scripts/verify-memory.py` — Unified memory, memblock, and CUDA allocation

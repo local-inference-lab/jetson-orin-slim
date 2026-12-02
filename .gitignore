@@ -1,12 +1,3 @@
-# Local BSP download / flash working directories
 work/
-Linux_for_Tegra/
-*.tbz2
-*.img
-*.dtb
-*.dtbo
-*.bct
-*.log
 __pycache__/
 *.pyc
-.DS_Store

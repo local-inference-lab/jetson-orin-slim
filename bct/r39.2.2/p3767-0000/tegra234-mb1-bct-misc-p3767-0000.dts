@@ -8,13 +8,18 @@
  *
  * Zeroes unused display, camera (RCE), audio (APE), PVA, trace (ETR), SC7
  * suspend, MCE coverage, ramoops, SCE, and temporary FSI carveouts, and shrinks
- * CARVEOUT_CCPLEX_INTERWORLD_SHMEM (64 MiB -> 32 MiB) and CARVEOUT_UEFI
- * (64 MiB -> 32 MiB, paired with uefi_t23x_simple_pcie.bin).
+ * CARVEOUT_CCPLEX_INTERWORLD_SHMEM (64 MiB -> 8 MiB) and CARVEOUT_UEFI
+ * (64 MiB -> 24 MiB, paired with uefi_t23x_simple_pcie.bin or a custom
+ * headless edk2-nvidia UEFI build).
+ *
+ * CARVEOUT_TZDRAM remains at stock 64 MiB here so this BCT is safe to flash
+ * with stock OP-TEE; scripts/flash-qspi.sh --tos-image injects the 16 MiB
+ * CARVEOUT_TZDRAM override when flashing a matching 16 MiB OP-TEE image.
  *
  * Must be flashed together with:
  *   - bct/r39.2.2/p3767-0000/tegra234-mb2-bct-misc-p3767-0000.dts
  *   - kernel/UEFI DTB with display/DCE/RCE/VI/ISP/NVCSI/APE/NVDEC disabled
- *   - uefi_t23x_simple_pcie.bin (when CARVEOUT_UEFI is 32 MiB)
+ *   - uefi_t23x_simple_pcie.bin or custom headless UEFI (when CARVEOUT_UEFI is 24 MiB)
  */
 
 /dts-v1/;
@@ -141,24 +146,27 @@
 			};
 
 			/*
-			 * Shrunk from 64 MiB -> 32 MiB (+32 MiB).
-			 * Note: MB2 halts on 0 MiB or 4 MiB; 32 MiB (matching 32 MiB
+			 * Shrunk from 64 MiB -> 8 MiB (+56 MiB).
+			 * Note: MB2 halts on 0 MiB or 4 MiB; 8 MiB (with matching 8 MiB
 			 * alignment) is the minimum verified working size on R39.2.2.
 			 */
 			aux_info@CARVEOUT_CCPLEX_INTERWORLD_SHMEM {
 				pref_base = <0x0 0x0>;
-				size = <0x0 0x2000000>;
-				alignment = <0x0 0x2000000>;
+				size = <0x0 0x800000>;
+				alignment = <0x0 0x800000>;
 			};
 
 			/*
-			 * Shrunk from 64 MiB -> 32 MiB (+32 MiB).
-			 * Requires uefi_t23x_simple_pcie.bin (~18.1 MB decompressed);
-			 * keep 64 MiB if flashing uefi_t23x_general.bin (~26.9 MB).
+			 * Shrunk from 64 MiB -> 24 MiB (+40 MiB).
+			 * Requires uefi_t23x_simple_pcie.bin (~18.1 MB decompressed) or
+			 * a custom headless edk2-nvidia UEFI (~7.9 MB decompressed,
+			 * which also reclaims all 24 MiB back to Linux via
+			 * PcdUefiCarveoutOsReclaimable=TRUE).
+			 * Keep 64 MiB if flashing stock uefi_t23x_general.bin (~26.9 MB).
 			 */
 			aux_info@CARVEOUT_UEFI {
 				pref_base = <0x0 0x0>;
-				size = <0x0 0x2000000>;
+				size = <0x0 0x1800000>;
 				alignment = <0x0 0x200000>;
 			};
 		};

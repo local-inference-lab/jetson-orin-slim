@@ -24,6 +24,8 @@ SPARSE=0
 RESTORE_STOCK=0
 KEEP_GENERAL_UEFI=0
 NO_FLASH=0
+UEFI_IMAGE=""
+TOS_IMAGE=""
 
 usage() {
     cat <<EOF
@@ -41,8 +43,14 @@ Options:
                           alternatives: BootOrderSD.dtbo, BootOrderUsb.dtbo).
   --sparse                Pass --sparseupdate to flash.sh (fast ~68s re-flash
                           after an initial R39.2.2 QSPI flash).
+  --uefi-image PATH       Flash a custom UEFI binary (e.g. built by
+                          scripts/build-headless-uefi.sh) instead of
+                          uefi_t23x_simple_pcie.bin.
+  --tos-image PATH        Flash a custom 16 MiB TZDRAM OP-TEE image (built by
+                          scripts/build-optee-16m.sh) and shrink CARVEOUT_TZDRAM
+                          from 64 MiB to 16 MiB (+48 MiB).
   --keep-general-uefi     Keep stock uefi_t23x_general.bin and 64 MiB CARVEOUT_UEFI
-                          instead of switching to uefi_t23x_simple_pcie.bin (32 MiB).
+                          instead of switching to uefi_t23x_simple_pcie.bin (24 MiB).
   --restore-stock         Restore untouched NVIDIA R39.2.2 QSPI firmware.
   --no-flash              Dry-run offline build only (validates BCT/DTB without USB).
   -h, --help              Show this help.
@@ -58,6 +66,8 @@ while [[ $# -gt 0 ]]; do
         --dtb) DTB_NAME="$2"; shift 2 ;;
         --boot-order) BOOT_ORDER="$2"; shift 2 ;;
         --sparse) SPARSE=1; shift ;;
+        --uefi-image) UEFI_IMAGE="$2"; shift 2 ;;
+        --tos-image) TOS_IMAGE="$2"; shift 2 ;;
         --keep-general-uefi) KEEP_GENERAL_UEFI=1; shift ;;
         --restore-stock) RESTORE_STOCK=1; shift ;;
         --no-flash) NO_FLASH=1; shift ;;
@@ -80,6 +90,17 @@ if [[ "${USE_DOCKER}" -eq 1 ]]; then
         "--dtb" "${DTB_NAME}"
         "--boot-order" "${BOOT_ORDER}"
     )
+    DOCKER_MOUNTS=()
+    if [[ -n "${UEFI_IMAGE}" ]]; then
+        UEFI_ABS="$(readlink -f "${UEFI_IMAGE}")"
+        DOCKER_MOUNTS+=("-v" "${UEFI_ABS}:/custom/uefi.bin:ro")
+        INNER_ARGS+=("--uefi-image" "/custom/uefi.bin")
+    fi
+    if [[ -n "${TOS_IMAGE}" ]]; then
+        TOS_ABS="$(readlink -f "${TOS_IMAGE}")"
+        DOCKER_MOUNTS+=("-v" "${TOS_ABS}:/custom/tos.img:ro")
+        INNER_ARGS+=("--tos-image" "/custom/tos.img")
+    fi
     [[ "${SPARSE}" -eq 1 ]] && INNER_ARGS+=("--sparse")
     [[ "${KEEP_GENERAL_UEFI}" -eq 1 ]] && INNER_ARGS+=("--keep-general-uefi")
     [[ "${RESTORE_STOCK}" -eq 1 ]] && INNER_ARGS+=("--restore-stock")
@@ -89,6 +110,7 @@ if [[ "${USE_DOCKER}" -eq 1 ]]; then
         -v /dev:/dev \
         -v "${REPO_ROOT}:/repo:ro" \
         -v "${WORK_DIR}:/work" \
+        "${DOCKER_MOUNTS[@]}" \
         -e USER=root \
         "${DOCKER_IMAGE}" \
         bash -c '
@@ -150,8 +172,9 @@ DTB_DST="kernel/dtb/${DTB_NAME}"
 CARVEOUT_DTBO="kernel/dtb/tegra234-carveouts.dtbo"
 UEFI_GEN="bootloader/uefi_bins/uefi_t23x_general.bin"
 UEFI_SIMPLE="bootloader/uefi_bins/uefi_t23x_simple_pcie.bin"
+TOS_DST="bootloader/tos-optee_t234.img"
 
-for f in "${MB1_DST}" "${MB2_DST}" "${DTB_DST}" "${CARVEOUT_DTBO}" "${UEFI_GEN}"; do
+for f in "${MB1_DST}" "${MB2_DST}" "${DTB_DST}" "${CARVEOUT_DTBO}" "${UEFI_GEN}" "${TOS_DST}"; do
     if [[ ! -f "${f}" ]]; then
         echo "Error: expected BSP file not found: ${L4T}/${f}" >&2
         exit 1
@@ -163,8 +186,8 @@ done
 
 # 2. Apply either stock restore or trimmed headless configuration
 if [[ "${RESTORE_STOCK}" -eq 1 ]]; then
-    echo "Restoring untouched NVIDIA R39.2.2 BCT, DTB, DTBO, and General UEFI..."
-    for f in "${MB1_DST}" "${MB2_DST}" "${DTB_DST}" "${CARVEOUT_DTBO}" "${UEFI_GEN}"; do
+    echo "Restoring untouched NVIDIA R39.2.2 BCT, DTB, DTBO, OP-TEE, and General UEFI..."
+    for f in "${MB1_DST}" "${MB2_DST}" "${DTB_DST}" "${CARVEOUT_DTBO}" "${UEFI_GEN}" "${TOS_DST}"; do
         cp "${f}.orig" "${f}"
     done
 else
@@ -172,7 +195,34 @@ else
     cp "${REPO_ROOT}/bct/r39.2.2/p3767-0000/tegra234-mb1-bct-misc-p3767-0000.dts" "${MB1_DST}"
     cp "${REPO_ROOT}/bct/r39.2.2/p3767-0000/tegra234-mb2-bct-misc-p3767-0000.dts" "${MB2_DST}"
 
-    if [[ "${KEEP_GENERAL_UEFI}" -eq 1 ]]; then
+    if [[ -n "${TOS_IMAGE}" ]]; then
+        echo "Installing custom 16 MiB TZDRAM OP-TEE image (${TOS_IMAGE}) and shrinking CARVEOUT_TZDRAM to 16 MiB..."
+        cp "${TOS_IMAGE}" "${TOS_DST}"
+        python3 - "${MB1_DST}" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+txt = p.read_text()
+tzdram_block = """\t\t\taux_info@CARVEOUT_TZDRAM {
+\t\t\t\tpref_base = <0x0 0xbe000000>;
+\t\t\t\tsize = <0x0 0x1000000>;
+\t\t\t\talignment = <0x0 0x200000>;
+\t\t\t};
+
+\t\t\taux_info@CARVEOUT_UEFI {"""
+assert "aux_info@CARVEOUT_UEFI {" in txt
+txt = txt.replace("\t\t\taux_info@CARVEOUT_UEFI {", tzdram_block, 1)
+p.write_text(txt)
+PY
+    else
+        cp "${TOS_DST}.orig" "${TOS_DST}"
+    fi
+
+    if [[ -n "${UEFI_IMAGE}" ]]; then
+        echo "Installing custom headless UEFI image (${UEFI_IMAGE})..."
+        cp "${UEFI_IMAGE}" "${UEFI_GEN}"
+        cp "${UEFI_IMAGE}" "bootloader/uefi_t23x_general.bin"
+    elif [[ "${KEEP_GENERAL_UEFI}" -eq 1 ]]; then
         echo "Keeping stock uefi_t23x_general.bin and 64 MiB CARVEOUT_UEFI..."
         cp "${UEFI_GEN}.orig" "${UEFI_GEN}"
         python3 - "${MB1_DST}" <<'PY'
@@ -181,14 +231,14 @@ from pathlib import Path
 p = Path(sys.argv[1])
 txt = p.read_text()
 txt = re.sub(
-    r"(aux_info@CARVEOUT_UEFI\s*\{[^}]*size\s*=\s*<0x0\s+)0x2000000(>)",
+    r"(aux_info@CARVEOUT_UEFI\s*\{[^}]*size\s*=\s*<0x0\s+)0x[0-9a-fA-F]+(>)",
     r"\g<1>0x4000000\g<2>",
     txt,
 )
 p.write_text(txt)
 PY
     else
-        echo "Selecting NVIDIA uefi_t23x_simple_pcie.bin (with 32 MiB CARVEOUT_UEFI)..."
+        echo "Selecting NVIDIA uefi_t23x_simple_pcie.bin (with 24 MiB CARVEOUT_UEFI)..."
         cp "${UEFI_SIMPLE}" "${UEFI_GEN}"
     fi
 

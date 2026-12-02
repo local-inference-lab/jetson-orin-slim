@@ -6,28 +6,34 @@
 #
 # By default this applies safe headless compute optimizations that preserve your
 # current networking stack (NetworkManager or systemd-networkd) and `sudo reboot`:
-#   - Blacklists display/DRM/DCE/camera/audio/BT modules (keeps nvgpu for CUDA)
+#   - Blacklists display/DCE/camera/audio/BT modules (keeps nvgpu + tegra_drm for CUDA)
 #   - Disables & drains nvmap page pools after boot (nvmap-no-pool.service)
-#   - Sets vm.min_free_kbytes = 16384 and journald Storage=none
+#   - Trims nvgpu ROP Compression Bit Cache (CBC) before GPU poweron (+30.5 MiB)
+#   - Sets vm.min_free_kbytes = 8192, vm.lowmem_reserve_ratio = 2048 2048 32 0 0,
+#     and journald Storage=none
 #   - Switches systemd default target to multi-user.target (no desktop GUI)
-#   - Configures cma=44M swiotlb=2048 in /boot/extlinux/extlinux.conf (preserving
-#     a backup entry without cma=44M)
+#   - Configures cma=16M swiotlb=512 in /boot/extlinux/extlinux.conf (preserving
+#     a backup entry without cma=16M)
 #   - Masks desktop/printer/bluetooth/snapd/camera services
 #
 # Optional --mask-all additionally masks NetworkManager, systemd-resolved,
 # systemd-logind, and systemd-timesyncd (drops idle AnonPages to ~28 MiB).
 # Only use --mask-all after configuring systemd-networkd + wpa_supplicant and a
 # static /etc/resolv.conf.
+#
+# Optional --emulated-uefi-vars also masks nv-l4t-bootloader-config.service
+# (recommended when using custom headless UEFI built with CONFIG_VARIABLE_EMULATED=y).
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-CMA_SIZE="44M"
-SWIOTLB_SLOTS="2048"
+CMA_SIZE="16M"
+SWIOTLB_SLOTS="512"
 MASK_DESKTOP=1
 MASK_ALL=0
+MASK_BL_CONFIG=0
 FORCE_MASK_NETWORK=0
 SKIP_EXTLINUX=0
 
@@ -36,12 +42,14 @@ usage() {
 Usage: sudo $(basename "$0") [options]
 
 Options:
-  --cma SIZE               Kernel CMA pool size (default: ${CMA_SIZE}; ~41 MiB used at boot).
-  --swiotlb SLOTS          swiotlb slot count (default: ${SWIOTLB_SLOTS} = 4 MiB).
+  --cma SIZE               Kernel CMA pool size (default: ${CMA_SIZE}; empirical floor on Orin Nano).
+  --swiotlb SLOTS          swiotlb slot count (default: ${SWIOTLB_SLOTS} = 1 MiB).
   --skip-extlinux          Do not modify /boot/extlinux/extlinux.conf.
   --no-mask                Do not mask any systemd units.
   --mask-all               Also mask NetworkManager, systemd-resolved, systemd-logind,
                            and systemd-timesyncd (requires systemd-networkd active).
+  --emulated-uefi-vars     Mask nv-l4t-bootloader-config.service (for headless UEFI
+                           builds using CONFIG_VARIABLE_EMULATED=y).
   --force-mask-network     Allow --mask-all even if systemd-networkd is not yet active.
   -h, --help               Show this help.
 EOF
@@ -54,6 +62,7 @@ while [[ $# -gt 0 ]]; do
         --skip-extlinux) SKIP_EXTLINUX=1; shift ;;
         --no-mask) MASK_DESKTOP=0; shift ;;
         --mask-all) MASK_ALL=1; shift ;;
+        --emulated-uefi-vars) MASK_BL_CONFIG=1; shift ;;
         --force-mask-network) FORCE_MASK_NETWORK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
@@ -74,7 +83,7 @@ if [[ "${MASK_ALL}" -eq 1 && "${FORCE_MASK_NETWORK}" -eq 0 ]]; then
     fi
 fi
 
-echo "Installing headless modprobe blacklist, sysctl, journald, and nvmap-no-pool.service..."
+echo "Installing headless modprobe blacklist, sysctl, journald, nvgpu CBC trim, and nvmap-no-pool.service..."
 install -Dm644 "${REPO_ROOT}/os/modprobe.d/99-headless-no-display.conf" \
     /etc/modprobe.d/99-headless-no-display.conf
 install -Dm644 "${REPO_ROOT}/os/sysctl.d/99-lowmem.conf" \
@@ -83,11 +92,25 @@ install -Dm644 "${REPO_ROOT}/os/journald.conf.d/99-no-storage.conf" \
     /etc/systemd/journald.conf.d/99-no-storage.conf
 install -Dm644 "${REPO_ROOT}/os/systemd/nvmap-no-pool.service" \
     /etc/systemd/system/nvmap-no-pool.service
+install -Dm755 "${REPO_ROOT}/os/scripts/nvgpu-trim-cbc.sh" \
+    /usr/local/sbin/nvgpu-trim-cbc.sh
+install -Dm644 "${REPO_ROOT}/os/udev/99-nvgpu-comptag.rules" \
+    /etc/udev/rules.d/99-nvgpu-comptag.rules
+install -Dm644 "${REPO_ROOT}/os/systemd/nvpmodel-trim-cbc.conf" \
+    /etc/systemd/system/nvpmodel.service.d/10-trim-cbc.conf
 
 sysctl --system >/dev/null
+udevadm control --reload-rules 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable --now nvmap-no-pool.service
 systemctl set-default multi-user.target
+
+if [[ "${MASK_BL_CONFIG}" -eq 1 ]]; then
+    echo "Masking nv-l4t-bootloader-config.service (emulated UEFI variables)..."
+    systemctl disable nv-l4t-bootloader-config.service 2>/dev/null || true
+    rm -f /etc/systemd/system/nv-l4t-bootloader-config.service
+    systemctl mask nv-l4t-bootloader-config.service 2>/dev/null || true
+fi
 
 if [[ "${MASK_DESKTOP}" -eq 1 ]]; then
     echo "Masking desktop, bluetooth, audio, camera, and snapd services..."
