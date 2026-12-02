@@ -1,0 +1,11 @@
+[Unit]
+Description=Disable and drain Tegra nvmap page pool after boot
+After=local-fs.target systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "for i in 1 2 3 4 5; do [ -w /sys/module/nvmap/parameters/enable_page_pools ] && break; sleep 1; done; echo N > /sys/module/nvmap/parameters/enable_page_pools && echo 999999 > /sys/module/nvmap/parameters/shrink_page_pools"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

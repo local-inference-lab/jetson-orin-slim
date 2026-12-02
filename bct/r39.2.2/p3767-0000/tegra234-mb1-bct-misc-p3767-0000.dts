@@ -1,0 +1,184 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2022-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026, Luke Alonso (headless compute carveout trim).
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Headless compute-only MB1 BCT misc configuration for Jetson Orin Nano
+ * (p3767-0000 / p3767-0005, JetPack 7.2.2 / Jetson Linux R39.2.2).
+ *
+ * Zeroes unused display, camera (RCE), audio (APE), PVA, trace (ETR), SC7
+ * suspend, MCE coverage, ramoops, SCE, and temporary FSI carveouts, and shrinks
+ * CARVEOUT_CCPLEX_INTERWORLD_SHMEM (64 MiB -> 32 MiB) and CARVEOUT_UEFI
+ * (64 MiB -> 32 MiB, paired with uefi_t23x_simple_pcie.bin).
+ *
+ * Must be flashed together with:
+ *   - bct/r39.2.2/p3767-0000/tegra234-mb2-bct-misc-p3767-0000.dts
+ *   - kernel/UEFI DTB with display/DCE/RCE/VI/ISP/NVCSI/APE/NVDEC disabled
+ *   - uefi_t23x_simple_pcie.bin (when CARVEOUT_UEFI is 32 MiB)
+ */
+
+/dts-v1/;
+
+#include "tegrabl_carveout_id.h"
+#include "tegra234-mb1-bct-misc-common.dtsi"
+#include "tegra234-mb1-bct-carveout-l4t.dtsi"
+#include "tegra234-mb1-bct-disable-fsi-carveouts.dtsi"
+
+/ {
+	misc {
+		/* Suspend-to-RAM (SC7) disabled to reclaim CARVEOUT_OEM_SC7 (32 MiB). */
+		disable_sc7 = <1>;
+		enable_tsec = <0>;
+		enable_4pin_ram_code = <1>;
+
+		soctherm {
+			max_chip_limit = <0x69>;
+			min_chip_limit = <0xFFFFFFE4>;
+		};
+
+		carveout {
+			/* Stock Orin Nano overrides */
+			aux_info@CARVEOUT_VPR {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_CCPLEX_IST {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+
+			/* Camera / RCE (34 MiB total) */
+			aux_info@CARVEOUT_CAMERA_TASKLIST {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_RCE {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+
+			/* Display / DCE (68 MiB total + alignment) */
+			aux_info@CARVEOUT_DISP_EARLY_BOOT_FB {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_DCE {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_DCE_TSEC {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_TSEC_DCE {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+
+			/* Debug trace, coverage, ramoops, and unused accelerators */
+			aux_info@CARVEOUT_ETR {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_MCE_COVERAGE {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_APE {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_PVA {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_RAM_OOPS {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_SCE {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_SCE_CPU_NS {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_OEM_SC7 {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_TEMP_FSI_LOAD {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_NVDEC {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+			aux_info@CARVEOUT_NV_SC7 {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x0>;
+				alignment = <0x0 0x0>;
+			};
+
+			/*
+			 * Shrunk from 64 MiB -> 32 MiB (+32 MiB).
+			 * Note: MB2 halts on 0 MiB or 4 MiB; 32 MiB (matching 32 MiB
+			 * alignment) is the minimum verified working size on R39.2.2.
+			 */
+			aux_info@CARVEOUT_CCPLEX_INTERWORLD_SHMEM {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x2000000>;
+				alignment = <0x0 0x2000000>;
+			};
+
+			/*
+			 * Shrunk from 64 MiB -> 32 MiB (+32 MiB).
+			 * Requires uefi_t23x_simple_pcie.bin (~18.1 MB decompressed);
+			 * keep 64 MiB if flashing uefi_t23x_general.bin (~26.9 MB).
+			 */
+			aux_info@CARVEOUT_UEFI {
+				pref_base = <0x0 0x0>;
+				size = <0x0 0x2000000>;
+				alignment = <0x0 0x200000>;
+			};
+		};
+
+		vmon {
+			vdd_soc {
+				soc_vmon_config@0 {
+					sku_info = <0x0>;
+					vmin_threshold = <0x1a>;
+					vmax_threshold = <0x76>;
+				};
+			};
+
+			vdd_cpu {
+				cpu_vmon_config@0 {
+					sku_info = <0x0>;
+					vmin_threshold = <0x15>;
+					vmax_threshold = <0x7b>;
+				};
+			};
+		};
+	};
+};
